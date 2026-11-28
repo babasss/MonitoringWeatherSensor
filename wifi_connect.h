@@ -1,22 +1,48 @@
+#pragma once
+#include <Arduino.h>
+#include <WiFi.h>
+#include "settings.h"
+
 int wifi_signal; 
 
+// Applique l'IP fixe si elle est configurée (vide ou "dhcp" = DHCP)
+static bool applyStaticIP() {
+  String ip = settings.get("wifi_ip");
+  if (ip.isEmpty() || ip.equalsIgnoreCase("dhcp")) return false;
+
+  IPAddress local_IP, gateway, subnet, primaryDNS, secondaryDNS;
+  if (!local_IP.fromString(ip) ||
+      !gateway.fromString(settings.get("wifi_gw")) ||
+      !subnet.fromString(settings.get("wifi_mask"))) {
+    Serial.println("> IP fixe invalide : DHCP utilisé");
+    return false;
+  }
+  if (!primaryDNS.fromString(settings.get("wifi_dns1")))   primaryDNS = IPAddress(1, 1, 1, 1);    // CloudFlare
+  if (!secondaryDNS.fromString(settings.get("wifi_dns2"))) secondaryDNS = IPAddress(1, 0, 0, 1);  // CloudFlare
+
+  WiFi.config(local_IP, gateway, subnet, primaryDNS, secondaryDNS);
+  return true;
+}
+
 uint8_t StartWiFi() {
-  Serial.print("\r\n> Connecting to: "); Serial.println(String(ssid));
+  String ssid = settings.get("ssid");
+  String pass = settings.get("wpass");
+  String host = settings.get("host");
+
+  if (ssid.isEmpty()) {
+    Serial.println("> Pas de SSID configuré");
+    return WL_NO_SSID_AVAIL;
+  }
+
+  Serial.print("\r\n> Connecting to: "); Serial.println(ssid);
   WiFi.disconnect();
   WiFi.mode(WIFI_STA); // switch off AP
+  WiFi.setHostname(host.c_str());
   WiFi.setAutoReconnect(true);
 
-  WiFi.begin(ssid, ssid_password);
+  applyStaticIP();   // doit être appelé avant WiFi.begin()
+  WiFi.begin(ssid.c_str(), pass.c_str());
 
-  IPAddress local_IP(192, 168, 1, 253);
-  IPAddress gateway(192, 168, 1, 254);
-  IPAddress subnet(255, 255, 255, 0);
-  IPAddress primaryDNS(1, 1, 1, 1);  // CloudFlare
-  IPAddress secondaryDNS(1, 0, 0, 1); // CloudFlare
-
-  //WiFi.config(local_IP.fromString(String(local_IP_String)), gateway.fromString(String(gateway_String)), subnet.fromString(String(subnet_String)), primaryDNS.fromString(String(primaryDNS_String)), secondaryDNS.fromString(String(secondaryDNS_String)));
-  WiFi.config(local_IP, gateway, subnet, primaryDNS, secondaryDNS);
-  
   unsigned long start = millis();
   uint8_t connectionStatus;
 
@@ -59,7 +85,7 @@ uint8_t StartWiFi() {
 
     Serial.print("Signal Strength (RSSI): ");
     Serial.println(WiFi.RSSI());  // Wi-Fi signal strength in dBm
-}
+  }
   else Serial.println("> WiFi connection *** FAILED ***");
 
   return connectionStatus;
@@ -71,4 +97,7 @@ void StopWiFi() {
   Serial.println("> WiFi disconnect");
 }
 
-
+// Alias utilisé par le .ino et le mode service
+inline wl_status_t connectWiFiFromSettings() {
+  return (wl_status_t)StartWiFi();
+}

@@ -1,3 +1,11 @@
+// À mettre en haut de api_domoticz.h (hors de la classe)
+inline String domoticzBaseUrl() {
+  String ip = settings.get("domoticz_ip");
+  ip.trim();
+  if (ip.isEmpty()) return ip;
+  return ip;
+}
+
 class Domoticz {
 public:
     // En V7, un seul type de document pour tout
@@ -18,6 +26,8 @@ public:
 
         snprintf(header, sizeof(header), "Basic %s", domoticz_apikey);
         String domoticzHeader[] = {"Authorization", header};
+
+        String domoticz_url = domoticzBaseUrl() + "/" + domoticz_endpoint;
 
         http_request(domoticz_url, responseCode, responseString, domoticzHeader);
 

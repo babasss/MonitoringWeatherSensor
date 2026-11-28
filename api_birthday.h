@@ -6,7 +6,7 @@ public:
         int responseBirthdayCode;
         String responseBirthdayString;
         
-        http_request(birthday_url, responseBirthdayCode, responseBirthdayString);
+        http_request(cal_birthday, responseBirthdayCode, responseBirthdayString);
         
         if (responseBirthdayCode > 0) {
             docBirthday.clear(); // On vide les anniversaires précédents

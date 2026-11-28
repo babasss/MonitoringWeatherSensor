@@ -13,13 +13,17 @@ Reste à faire :
 #include <WiFiClient.h>
 //#include <NTPClient.h>
 #include <esp_sntp.h>
+#include <esp_system.h>
 #include <HTTPClient.h>
+#include "driver/rtc_io.h"
 
 using namespace ArduinoJson;
 
 /* Fonctions perso */
 #include "config.h"  // Config
+#include "settings.h"     // Réglages en flash (WiFi, clés API...) + valeurs par défaut
 #include "wifi_connect.h"
+#include "webportal.h"    // Mode service : config + mise à jour du firmware via navigateur
 #include "functions.h"
 #include "battery.h"
 #include "WeatherIcons.h"
@@ -34,7 +38,12 @@ using namespace ArduinoJson;
 
 //// Init WAKEUP
 #define uS_TO_S_FACTOR 1000000ULL /* Conversion factor for micro seconds to seconds */
-#define TIME_TO_SLEEP  time_to_sleep /* Time ESP32 will go to sleep (in seconds) */
+
+// Mode service = appui sur le bouton RST (ou mise sous tension).
+// Optionnel : un bouton externe entre une broche RTC et GND (ex. 27).
+// -1 = pas de bouton externe.
+#define BUTTON_PIN -1
+#define SERVICE_IDLE_TIMEOUT_MS (10UL * 60UL * 1000UL)
 
 /////// Initialisation epaper ////////
 // Author: Jean-Marc Zingg
@@ -77,17 +86,77 @@ int zoneDessin_height = 240;
 int zoneDessin_epaisseur = 2;
 
 int statusCount = 0;
-int real_time_to_sleep = TIME_TO_SLEEP;
+int real_time_to_sleep = 1800;
 
 #define MAX_LENGTH 500  // Taille maximale par chaîne
 RTC_DATA_ATTR char rtc_date[MAX_LENGTH + 1] = "";
 RTC_DATA_ATTR char rtc_saintDuJour[MAX_LENGTH + 1] = "";
 RTC_DATA_ATTR char rtc_birthday[MAX_LENGTH + 1] = "";
 
+// Mise en veille : timer (+ réveil par le bouton externe s'il existe)
+void goToSleep(int seconds) {
+  Serial.printf("\r\n#DEEP SLEEP for : %d minutes\n", seconds / 60);
+#if BUTTON_PIN >= 0
+  rtc_gpio_pullup_en((gpio_num_t)BUTTON_PIN);
+  rtc_gpio_pulldown_dis((gpio_num_t)BUTTON_PIN);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)BUTTON_PIN, 0);
+#endif
+  esp_sleep_enable_timer_wakeup((uint64_t)seconds * uS_TO_S_FACTOR);
+  esp_deep_sleep_start();
+}
+
+// Écran "mode service" : indique où se connecter
+void drawServiceScreen(const ServiceInfo& info) {
+  display.firstPage();
+  do {
+    u8g2Fonts.setFont(u8g2_font_helvB18_tf);
+    u8g2Fonts.setCursor(40, 250);
+    u8g2Fonts.print("Mode service");
+
+    u8g2Fonts.setFont(u8g2_font_helvB12_tf);
+    u8g2Fonts.setCursor(40, 320);
+    u8g2Fonts.print(info.line1);
+    u8g2Fonts.setCursor(40, 360);
+    u8g2Fonts.print(info.line2);
+    u8g2Fonts.setCursor(40, 400);
+    u8g2Fonts.print(info.line3);
+
+    u8g2Fonts.setCursor(40, 480);
+    u8g2Fonts.print("Firmware " FW_VERSION);
+
+    Serial.println("Mode service");
+    Serial.println(info.line1);
+    Serial.println(info.line2);
+    Serial.println(info.line3);
+  } while (display.nextPage());
+
+  display.hibernate();  // l'image reste affichée sans consommer
+}
+
+void serviceMode() {
+  Serial.println("#MODE SERVICE");
+  ServiceInfo info = serviceStart();
+  drawServiceScreen(info);
+  serviceRun(SERVICE_IDLE_TIMEOUT_MS);
+}
+
 void setup() {
   // put your setup code here, to run once:
   delay(2000);  //Take some time to open up the Serial Monitor
   Serial.begin(115200);
+
+  esp_sleep_wakeup_cause_t wakeCause = esp_sleep_get_wakeup_cause();
+  esp_reset_reason_t resetReason = esp_reset_reason();
+  Serial.printf("#RESET REASON : %d (1 = RST ou mise sous tension), WAKE CAUSE : %d\n", (int)resetReason, (int)wakeCause);
+
+  // Mode service demandé ?
+  //  - appui sur RST ou mise sous tension (ESP_RST_POWERON)
+  //  - ou bouton externe (si BUTTON_PIN >= 0)
+  bool serviceRequested = (resetReason == ESP_RST_POWERON);
+#if BUTTON_PIN >= 0
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  serviceRequested = serviceRequested || (wakeCause == ESP_SLEEP_WAKEUP_EXT0) || (digitalRead(BUTTON_PIN) == LOW);
+#endif
 
   Serial.println("#WAKE UP CAUSE !!!");
   //print_wakeup_reason();
@@ -118,6 +187,25 @@ void setup() {
 
   Serial.println("#FIN INIT");
 
+  Serial.print("Firmware ");
+  Serial.println(FW_VERSION);
+  
+  // Mode service : demandé, ou pas encore de WiFi configuré
+  bool unconfigured = settings.get("ssid").isEmpty();
+  if (serviceRequested || unconfigured) {
+    serviceMode();
+
+    // Toujours pas de WiFi : on se rendort (évite une boucle de redémarrages)
+    if (settings.get("ssid").isEmpty()) {
+      goToSleep(max(5, settings.getInt("sleep", 30)) * 60);
+    }
+
+    // Sinon : redémarrage logiciel = cycle normal (WiFi, données, affichage, veille)
+    Serial.println("#FIN MODE SERVICE : redémarrage pour rafraîchir l'écran");
+    delay(200);
+    ESP.restart();
+  }
+
   boucle();
 
   if ( statusCount > 0 )
@@ -126,31 +214,28 @@ void setup() {
   }
   else 
   {
-    real_time_to_sleep = TIME_TO_SLEEP;
+    real_time_to_sleep = max(5, settings.getInt("sleep", 30)) * 60;
   }
 
-  //Serial.print("\r\n#DEEP SLEEP for : "); Serial.print(real_time_to_sleep/60); Serial.println(" minutes");
-  Serial.printf("\r\n#DEEP SLEEP for : %d minutes\n", real_time_to_sleep/60);
-
-  esp_deep_sleep(real_time_to_sleep * uS_TO_S_FACTOR);
+  goToSleep(real_time_to_sleep);
 }
 
 void boucle() {
   // put your main code here, to run repeatedly:
 
   int currentLine = 0;
-  struct tm timeinfo;
-  bool statusWifi;
-  bool statusWeather;
-  bool statusDomoticz;
-  bool statusAirPollution;
-  bool statusNominis;
-  bool statusBirthday;
-  bool statusDateSync;
+  struct tm timeinfo = {};
+  bool statusWifi = false;
+  bool statusWeather = false;
+  bool statusDomoticz = false;
+  bool statusAirPollution = false;
+  bool statusNominis = false;
+  bool statusBirthday = false;
+  bool statusDateSync = false;
 
   Serial.println("#DEBUT BOUCLE");
 
-  if ( StartWiFi() == WL_CONNECTED ) 
+  if ( connectWiFiFromSettings() == WL_CONNECTED ) 
   {  
     Serial.println("> Wifi connected");
     statusWifi = true;
@@ -192,14 +277,18 @@ void boucle() {
     statusNominis = tryRefresh("Nominis", []() { return nominis.refresh(); });
     statusBirthday = tryRefresh("Birthday", []() { return birthday.refresh(); });
 
-    if (!strcmp(rtc_date, get_dateCalendar(&timeinfo)) == 0) 
+    if ( statusDateSync )
     {
-      if ( statusDateSync ) { snprintf(rtc_date, MAX_LENGTH, get_dateCalendar(&timeinfo)); }
-      if ( statusNominis ) { snprintf(rtc_saintDuJour, MAX_LENGTH, nominis.get_saintDuJour()); }
-      if ( statusBirthday ) { snprintf(rtc_birthday, MAX_LENGTH, birthday.get_BirthdayOfTheDay(get_dateCalendar(&timeinfo))); }
+      String today = String(get_dateCalendar(&timeinfo));
+      if (today != String(rtc_date))
+      {
+        strlcpy(rtc_date, today.c_str(), sizeof(rtc_date));
+        if ( statusNominis ) { strlcpy(rtc_saintDuJour, nominis.get_saintDuJour(), sizeof(rtc_saintDuJour)); }
+        if ( statusBirthday ) { strlcpy(rtc_birthday, birthday.get_BirthdayOfTheDay(today.c_str()), sizeof(rtc_birthday)); }
+      }
     }
 
-    statusCount = statusDateSync?0:1 + statusWeather?0:1 + statusDomoticz?0:1 + statusNominis?0:1 + statusBirthday?0:1;
+    statusCount = (statusDateSync ? 0 : 1) + (statusWeather ? 0 : 1) + (statusDomoticz ? 0 : 1) + (statusNominis ? 0 : 1) + (statusBirthday ? 0 : 1);
 
     //Serial.print("Status after all refresh : "); Serial.println(status);
     Serial.printf("Status after all refresh : %d\n", statusCount);
@@ -509,6 +598,9 @@ void boucle() {
 
       u8g2Fonts.setCursor(0, currentLine);
       if ( statusDateSync ) { u8g2Fonts.print(get_dateHeure(&timeinfo)); }
+
+      u8g2Fonts.setCursor(200, currentLine);
+      u8g2Fonts.print("FW " FW_VERSION);
 
       u8g2Fonts.setCursor(display_width - 120, currentLine);
       u8g2Fonts.print(battery_level());
