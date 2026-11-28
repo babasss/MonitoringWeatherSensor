@@ -599,11 +599,10 @@ void boucle() {
       u8g2Fonts.setCursor(0, currentLine);
       if ( statusDateSync ) { u8g2Fonts.print(get_dateHeure(&timeinfo)); }
 
-      u8g2Fonts.setCursor(200, currentLine);
-      u8g2Fonts.print("FW " FW_VERSION);
-
-      u8g2Fonts.setCursor(display_width - 120, currentLine);
-      u8g2Fonts.print(battery_level());
+      String footerRight = String("FW " FW_VERSION " | ") + battery_level();
+      int footerW = u8g2Fonts.getUTF8Width(footerRight.c_str());
+      u8g2Fonts.setCursor(display_width - footerW - 10, currentLine);
+      u8g2Fonts.print(footerRight);
 
     } while (display.nextPage());
 
