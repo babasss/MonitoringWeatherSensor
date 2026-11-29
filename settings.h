@@ -2,7 +2,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 
-#define FW_VERSION "1.0.6"   // à incrémenter à chaque nouveau firmware compilé
+#define FW_VERSION "1.0.7"   // à incrémenter à chaque nouveau firmware compilé
 
 /*
 1.0.5 OTA things
