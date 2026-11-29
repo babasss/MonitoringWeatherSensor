@@ -145,6 +145,8 @@ void setup() {
   delay(2000);  //Take some time to open up the Serial Monitor
   Serial.begin(115200);
 
+  battery_measure(); // Take battery measure here to have a better view
+
   esp_sleep_wakeup_cause_t wakeCause = esp_sleep_get_wakeup_cause();
   esp_reset_reason_t resetReason = esp_reset_reason();
   Serial.printf("#RESET REASON : %d (1 = RST ou mise sous tension), WAKE CAUSE : %d\n", (int)resetReason, (int)wakeCause);

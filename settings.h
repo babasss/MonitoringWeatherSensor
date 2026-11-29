@@ -2,7 +2,12 @@
 #include <Arduino.h>
 #include <Preferences.h>
 
-#define FW_VERSION "1.0.5"   // à incrémenter à chaque nouveau firmware compilé
+#define FW_VERSION "1.0.6"   // à incrémenter à chaque nouveau firmware compilé
+
+/*
+1.0.5 OTA things
+1.0.6 Modification battery measuer
+*/
 
 // Valeurs par défaut (fichier optionnel : s'il manque, tout est vide)
 #if __has_include("defaults.h")
