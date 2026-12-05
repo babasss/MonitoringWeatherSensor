@@ -325,7 +325,8 @@ inline void handleRoot() {
        "<label class='drop' id='drop' for='fw'><span id='fname'>Choisir ou déposer un fichier .bin</span>"
        "<input type='file' id='fw' accept='.bin'></label>"
        "<div class='prog'><i id='bar'></i></div>"
-       "<p class='note' id='upmsg'>Utilise le fichier .ino.bin exporté depuis l'IDE Arduino.</p>"
+       "<p class='note' id='upmsg'>Utilise le fichier .ino.bin exporté depuis l'IDE Arduino.<br />
+       Les firmware compilés sont sur <a href='https://github.com/babasss/MonitoringWeatherSensor/tree/main/build'>Github</a></p>"
        "<div class='row'><button class='btn' type='button' id='upbtn' disabled>Envoyer le firmware</button></div></div>";
 
   // Zone sensible
