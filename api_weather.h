@@ -16,21 +16,49 @@ public:
         http_request(url, resCodeCurrent, resStringCurrent);
         
         if (resCodeCurrent > 0) {
+            // On ne garde que les champs utilisés (moins de RAM)
+            JsonDocument filterCurrent;
+            filterCurrent["sys"]["sunrise"] = true;
+            filterCurrent["sys"]["sunset"] = true;
+            filterCurrent["weather"][0]["icon"] = true;
+            filterCurrent["main"]["temp"] = true;
+            filterCurrent["main"]["feels_like"] = true;
+            filterCurrent["main"]["humidity"] = true;
+            filterCurrent["main"]["pressure"] = true;
+            filterCurrent["wind"]["speed"] = true;
+            filterCurrent["wind"]["deg"] = true;
+
             docCurrent.clear();
-            deserializeJson(docCurrent, resStringCurrent);
+            DeserializationError err = deserializeJson(docCurrent, resStringCurrent, DeserializationOption::Filter(filterCurrent));
+            if (err || docCurrent["main"]["temp"].isNull()) {
+                Serial.println("> Weather : réponse invalide (météo actuelle)");
+                return false;
+            }
             docCurrent.shrinkToFit();
         } else return false;
 
-        // --- 2. Prévisions (Forecast) ---
-        snprintf(url, sizeof(url), "%s/data/2.5/forecast?appid=%s&lat=%s&lon=%s&lang=%s&units=%s&mode=json", 
+        // --- 2. Prévisions (Forecast) : 9 créneaux de 3 h suffisent (cnt=9) ---
+        snprintf(url, sizeof(url), "%s/data/2.5/forecast?appid=%s&lat=%s&lon=%s&lang=%s&units=%s&cnt=9&mode=json", 
                  weather_url, weather_apikey, weather_lat, weather_long, weather_lang, weather_unit);
         http_request(url, resCodeForecast, resStringForecast);
         
         if (resCodeForecast > 0) {
-            docForecast.clear();
             JsonDocument filter;
-            filter["list"][0] = true; // On garde les éléments de la liste
-            deserializeJson(docForecast, resStringForecast, DeserializationOption::Filter(filter));
+            filter["list"][0]["dt"] = true;
+            filter["list"][0]["main"]["temp"] = true;
+            filter["list"][0]["main"]["feels_like"] = true;
+            filter["list"][0]["main"]["humidity"] = true;
+            filter["list"][0]["main"]["pressure"] = true;
+            filter["list"][0]["weather"][0]["icon"] = true;
+            filter["list"][0]["wind"]["speed"] = true;
+            filter["list"][0]["wind"]["deg"] = true;
+
+            docForecast.clear();
+            DeserializationError err = deserializeJson(docForecast, resStringForecast, DeserializationOption::Filter(filter));
+            if (err || docForecast["list"].size() == 0) {
+                Serial.println("> Weather : réponse invalide (prévisions)");
+                return false;
+            }
             docForecast.shrinkToFit();
         } else return false;
 

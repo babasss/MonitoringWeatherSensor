@@ -1,9 +1,10 @@
 // ESP32
-const int time_to_sleep = 1800; // temps de sommeil en secondes (1800 = 30min)
+const int time_to_sleep = 1800; // plus utilisé : l'intervalle se règle dans la page web (réglage "sleep")
 
-// API
-const int maxRetries = 10; // nombre d'essai pour joindre l'API
-const int retryPause = 10000;
+// Tentatives
+const int maxRetries = 10;   // NTP : nombre de tentatives de synchronisation (1 s entre chaque)
+const int apiRetries = 3;    // API : nombre d'essais par source
+const int retryPause = 3000; // API : pause entre deux essais (ms)
 
 // Use your own API key by signing up for a free developer account at https://openweathermap.org/
 const char weather_lang[] = "fr";

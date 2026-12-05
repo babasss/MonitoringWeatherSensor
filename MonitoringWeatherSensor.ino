@@ -15,9 +15,28 @@ Reste à faire :
 #include <esp_sntp.h>
 #include <esp_system.h>
 #include <HTTPClient.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+#include <ESPmDNS.h>
+#include <Update.h>
+#include <Preferences.h>
 #include "driver/rtc_io.h"
 
 using namespace ArduinoJson;
+
+/////// Bibliothèques de l'écran epaper ////////
+// Incluses ici, AVANT debug.h : debug.h redirige "Serial" et doit passer
+// après toutes les bibliothèques.
+// Author: Jean-Marc Zingg
+// Library: https://github.com/ZinggJM/GxEPD2
+#define ENABLE_GxEPD2_GFX 0
+#include <GxEPD2_BW.h>
+//#include <Fonts/FreeMonoBold18pt7b.h>
+#include "Fonts/MonitoringWeatherIcon18pt7b.h"
+#include "additions/U8G2_FONTS_GFX.h"
+
+/* Logs série activables (réglage "debug") : doit rester après les bibliothèques */
+#include "debug.h"
 
 /* Fonctions perso */
 #include "config.h"  // Config
@@ -45,14 +64,10 @@ using namespace ArduinoJson;
 #define BUTTON_PIN -1
 #define SERVICE_IDLE_TIMEOUT_MS (10UL * 60UL * 1000UL)
 
-/////// Initialisation epaper ////////
-// Author: Jean-Marc Zingg
-// Library: https://github.com/ZinggJM/GxEPD2
-#define ENABLE_GxEPD2_GFX 0
-#include <GxEPD2_BW.h>
-//#include <Fonts/FreeMonoBold18pt7b.h>
-#include "Fonts/MonitoringWeatherIcon18pt7b.h"
-#include "additions/U8G2_FONTS_GFX.h"
+// Batterie faible : on n'allume pas le WiFi, on affiche l'alerte une fois,
+// puis on dort et on remesure toutes les heures.
+#define LOW_BATTERY_PERCENT   5       // seuil d'alerte (%)
+#define LOW_BATTERY_SLEEP_S   3600    // durée de veille en alerte (s)
 
 // Initialisation de l'écran
 //GxEPD2_BW<GxEPD2_750_T7, GxEPD2_750_T7::HEIGHT> display(GxEPD2_750_T7(/*CS=5*/ 0, /*DC=*/22, /*RST=*/21, /*BUSY=*/13));  // GDEW075T7 800x480, EK79655 (GD7965)
@@ -89,13 +104,16 @@ int statusCount = 0;
 int real_time_to_sleep = 1800;
 
 #define MAX_LENGTH 500  // Taille maximale par chaîne
-RTC_DATA_ATTR char rtc_date[MAX_LENGTH + 1] = "";
 RTC_DATA_ATTR char rtc_saintDuJour[MAX_LENGTH + 1] = "";
 RTC_DATA_ATTR char rtc_birthday[MAX_LENGTH + 1] = "";
+RTC_DATA_ATTR char rtc_dateSaint[5] = "";       // jour (MMDD) du dernier saint du jour récupéré
+RTC_DATA_ATTR char rtc_dateBirthday[5] = "";    // jour (MMDD) des derniers anniversaires récupérés
+RTC_DATA_ATTR bool rtc_lowBattShown = false;    // alerte "Battery Low" déjà affichée
 
 // Mise en veille : timer (+ réveil par le bouton externe s'il existe)
 void goToSleep(int seconds) {
   Serial.printf("\r\n#DEEP SLEEP for : %d minutes\n", seconds / 60);
+  Serial.flush();   // laisse partir les derniers logs avant la veille (sans effet si debug = 0)
 #if BUTTON_PIN >= 0
   rtc_gpio_pullup_en((gpio_num_t)BUTTON_PIN);
   rtc_gpio_pulldown_dis((gpio_num_t)BUTTON_PIN);
@@ -105,8 +123,18 @@ void goToSleep(int seconds) {
   esp_deep_sleep_start();
 }
 
-// Écran "mode service" : indique où se connecter
+// Écran "mode service" : indique où se connecter + état de la batterie
 void drawServiceScreen(const ServiceInfo& info) {
+  // Valeurs de la batterie (mesurées au réveil, avant le WiFi)
+  char battLine[40];
+  char rawLine[48];
+  char vRawLine[48];
+  char vMvLine[48];
+  snprintf(battLine, sizeof(battLine), "Batterie : %s", battery_level());
+  snprintf(rawLine,  sizeof(rawLine),  "Brut : %.0f (mode %d)", g_rawAvg, BATTERY_ADC_MODE);
+  snprintf(vRawLine, sizeof(vRawLine), "V brut x K + C : %.3f V", g_vRaw);
+  snprintf(vMvLine,  sizeof(vMvLine),  "V mV calibrés : %.3f V", g_vCal);
+
   display.firstPage();
   do {
     u8g2Fonts.setFont(u8g2_font_helvB18_tf);
@@ -124,13 +152,54 @@ void drawServiceScreen(const ServiceInfo& info) {
     u8g2Fonts.setCursor(40, 480);
     u8g2Fonts.print("Firmware " FW_VERSION);
 
-    Serial.println("Mode service");
-    Serial.println(info.line1);
-    Serial.println(info.line2);
-    Serial.println(info.line3);
+    // Batterie
+    u8g2Fonts.setCursor(40, 560);
+    u8g2Fonts.print(battLine);
+
+    u8g2Fonts.setFont(u8g2_font_helvB10_tf);
+    u8g2Fonts.setCursor(40, 590);
+    u8g2Fonts.print(rawLine);
+    u8g2Fonts.setCursor(40, 615);
+    u8g2Fonts.print(vRawLine);
+    u8g2Fonts.setCursor(40, 640);
+    u8g2Fonts.print(vMvLine);
   } while (display.nextPage());
 
   display.hibernate();  // l'image reste affichée sans consommer
+}
+
+// Écran "batterie faible"
+void drawBatteryLowScreen() {
+  char battLine[40];
+  char rawLine[48];
+  char vRawLine[48];
+  char vMvLine[48];
+  snprintf(battLine, sizeof(battLine), "Batterie : %s", battery_level());
+  snprintf(rawLine,  sizeof(rawLine),  "Brut : %.0f (mode %d)", g_rawAvg, BATTERY_ADC_MODE);
+  snprintf(vRawLine, sizeof(vRawLine), "V brut x K + C : %.3f V", g_vRaw);
+  snprintf(vMvLine,  sizeof(vMvLine),  "V mV calibrés : %.3f V", g_vCal);
+
+  display.firstPage();
+  do {
+    u8g2Fonts.setFont(u8g2_font_helvB18_tf);
+    u8g2Fonts.setCursor(40, 300);
+    u8g2Fonts.print("Battery Low !");
+    u8g2Fonts.setFont(u8g2_font_helvB12_tf);
+    u8g2Fonts.setCursor(40, 400);
+    u8g2Fonts.print("Please plug me :-)"); 
+
+    // Batterie
+    u8g2Fonts.setCursor(40, 560);
+    u8g2Fonts.print(battLine);
+
+    u8g2Fonts.setFont(u8g2_font_helvB10_tf);
+    u8g2Fonts.setCursor(40, 590);
+    u8g2Fonts.print(rawLine);
+    u8g2Fonts.setCursor(40, 615);
+    u8g2Fonts.print(vRawLine);
+    u8g2Fonts.setCursor(40, 640);
+    u8g2Fonts.print(vMvLine);
+  } while (display.nextPage());
 }
 
 void serviceMode() {
@@ -141,11 +210,12 @@ void serviceMode() {
 }
 
 void setup() {
-  // put your setup code here, to run once:
-  delay(2000);  //Take some time to open up the Serial Monitor
-  Serial.begin(115200);
+  // Logs série : le port n'est ouvert que si le réglage "debug" est activé (voir debug.h)
+  debugBegin();
+  if (debugSerial.enabled()) delay(2000);  // laisse le temps d'ouvrir le moniteur série
 
-  battery_measure(); // Take battery measure here to have a better view
+  // Mesure de la batterie le plus tôt possible : avant WiFi et écran, la batterie est peu sollicitée
+  battery_measure();
 
   esp_sleep_wakeup_cause_t wakeCause = esp_sleep_get_wakeup_cause();
   esp_reset_reason_t resetReason = esp_reset_reason();
@@ -207,6 +277,25 @@ void setup() {
     delay(200);
     ESP.restart();
   }
+
+  // Batterie faible : pas de WiFi ni d'appels API, on dort et on remesure plus tard.
+  // Petite hystérésis : une fois l'alerte affichée, on ne la quitte qu'à seuil + 3 %.
+  float lowLimit = rtc_lowBattShown ? (LOW_BATTERY_PERCENT + 3) : LOW_BATTERY_PERCENT;
+  if ( batteryPercentageLevel() < lowLimit ) {
+    Serial.println("#Battery Low : pas de WiFi, nouvelle mesure dans 1 h");
+
+    if ( !rtc_lowBattShown ) {       // l'alerte n'est dessinée qu'une fois
+      drawBatteryLowScreen();
+      rtc_lowBattShown = true;
+    }
+
+    display.hibernate();
+    display.powerOff();
+    display.end();
+
+    goToSleep(LOW_BATTERY_SLEEP_S);
+  }
+  rtc_lowBattShown = false;
 
   boucle();
 
@@ -273,24 +362,57 @@ void boucle() {
       Serial.printf("Date synchronisée : %s\n", buf);
     }
 
+    // Sources rafraîchies à chaque réveil
     statusWeather = tryRefresh("Weather", []() { return weather.refresh(); });
     statusDomoticz = tryRefresh("Domoticz", []() { return domoticz.refresh(); });
     statusAirPollution = tryRefresh("AirPollution", []() { return airPollution.refresh(); });
-    statusNominis = tryRefresh("Nominis", []() { return nominis.refresh(); });
-    statusBirthday = tryRefresh("Birthday", []() { return birthday.refresh(); });
 
+    // Saint du jour et anniversaires : une seule récupération par jour.
+    // Chaque source garde la date (MMDD) de son dernier succès : si l'une échoue,
+    // elle est retentée au réveil suivant sans refaire l'autre.
+    // Sans date NTP, on ne peut pas savoir de quel jour il s'agit : "No data".
     if ( statusDateSync )
     {
       String today = String(get_dateCalendar(&timeinfo));
-      if (today != String(rtc_date))
+
+      if ( strncmp(today.c_str(), rtc_dateSaint, 4) != 0 )
       {
-        strlcpy(rtc_date, today.c_str(), sizeof(rtc_date));
-        if ( statusNominis ) { strlcpy(rtc_saintDuJour, nominis.get_saintDuJour(), sizeof(rtc_saintDuJour)); }
-        if ( statusBirthday ) { strlcpy(rtc_birthday, birthday.get_BirthdayOfTheDay(today.c_str()), sizeof(rtc_birthday)); }
+        // On demande le saint de la date LOCALE et on contrôle la date renvoyée par le serveur :
+        // juste après minuit, le serveur peut encore être à la veille (décalage UTC / cache).
+        bool okNominis = tryRefresh("Nominis", [&timeinfo]() { return nominis.refresh(&timeinfo); });
+        if ( okNominis && nominis.dateMatches )
+        {
+          strlcpy(rtc_saintDuJour, nominis.get_saintDuJour(), sizeof(rtc_saintDuJour));
+          strlcpy(rtc_dateSaint, today.c_str(), sizeof(rtc_dateSaint));
+        }
+        else if ( okNominis )
+        {
+          Serial.println("> Nominis : le serveur est encore à la date de la veille, nouvel essai au prochain réveil");
+        }
       }
+      statusNominis = ( strncmp(today.c_str(), rtc_dateSaint, 4) == 0 );
+
+      if ( strncmp(today.c_str(), rtc_dateBirthday, 4) != 0 )
+      {
+        bool okBirthday;
+        if ( settings.get("cal_birthday").isEmpty() )
+        {
+          rtc_birthday[0] = '\0';   // pas de calendrier configuré : rien à afficher
+          okBirthday = true;
+        }
+        else
+        {
+          okBirthday = tryRefresh("Birthday", []() { return birthday.refresh(); });
+          if ( okBirthday ) { strlcpy(rtc_birthday, birthday.get_BirthdayOfTheDay(today.c_str()), sizeof(rtc_birthday)); }
+        }
+        if ( okBirthday ) { strlcpy(rtc_dateBirthday, today.c_str(), sizeof(rtc_dateBirthday)); }
+      }
+      statusBirthday = ( strncmp(today.c_str(), rtc_dateBirthday, 4) == 0 );
     }
 
-    statusCount = (statusDateSync ? 0 : 1) + (statusWeather ? 0 : 1) + (statusDomoticz ? 0 : 1) + (statusNominis ? 0 : 1) + (statusBirthday ? 0 : 1);
+    // Seules les sources essentielles déclenchent un nouvel essai au bout de 5 minutes.
+    // Saint du jour et anniversaires (une fois par jour, décoratifs) sont retentés au réveil normal suivant.
+    statusCount = (statusDateSync ? 0 : 1) + (statusWeather ? 0 : 1) + (statusDomoticz ? 0 : 1);
 
     //Serial.print("Status after all refresh : "); Serial.println(status);
     Serial.printf("Status after all refresh : %d\n", statusCount);
@@ -322,20 +444,6 @@ void boucle() {
       String status_total = "Total : " + String(statusCount);
       u8g2Fonts.print(status_total); 
 
-    } while (display.nextPage());
-  }
-  else if (batteryPercentageLevel() < 5) {
-
-    Serial.println("#Battery Low !");
-
-    display.firstPage();
-    do {
-      u8g2Fonts.setFont(u8g2_font_helvB18_tf);
-      u8g2Fonts.setCursor(40, 300);
-      u8g2Fonts.print("Battery Low !");
-      u8g2Fonts.setFont(u8g2_font_helvB12_tf);
-      u8g2Fonts.setCursor(40, 400);
-      u8g2Fonts.print("Please plug me :-)"); 
     } while (display.nextPage());
   }
   else

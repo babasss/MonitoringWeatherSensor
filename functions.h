@@ -1,38 +1,45 @@
+// Requête HTTP GET.
+// Seul un code 200 est un succès. Tout le reste (401 clé invalide, 404, 429 quota
+// dépassé, 5xx, erreur réseau) met responseCode à -1 et vide responseString :
+// les appelants qui testent "responseCode > 0" voient donc bien un échec.
 void http_request(String url, int & responseCode, String & responseString, String header[] = nullptr) {
 
   HTTPClient http;
-  //WiFiClientSecure client;
-  //client.setInsecure();
 
-  //HTTPClient https;
+  // On n'affiche que l'adresse sans les paramètres (la clé API est dans l'URL)
+  int q = url.indexOf('?');
+  Serial.println(q > 0 ? url.substring(0, q) : url);
 
-  Serial.println(url);
+  responseString = "";
 
-  // Your Domain name with URL path or IP address with path
-  http.begin(url);
-  //http.begin("https://www.timeapi.io/api/timezone/zone?timeZone=Europe/Paris");
+  if (!http.begin(url)) {
+    Serial.println("> HTTP : begin() a échoué");
+    responseCode = -1;
+    return;
+  }
   http.setTimeout(5000);
-  //https.begin(client, "http://192.168.1.38/package_DFRobot_index.json");
-  //https.setTimeout(5000);
-  
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
 
   if (header != nullptr) {
     http.addHeader(header[0], header[1]);
   }
 
-  // Send HTTP GET request
-  responseCode = http.GET();
+  int code = http.GET();
 
-  if (responseCode > 0) {
+  if (code == HTTP_CODE_OK) {
     responseString = http.getString();
+    responseCode = code;
+  } else {
+    if (code > 0) {
+      Serial.printf("> HTTP : code %d\n", code);
+    } else {
+      Serial.printf("> HTTP : erreur %d (%s)\n", code, http.errorToString(code).c_str());
+    }
+    responseCode = -1;
   }
-
-  //Serial.println("DEBUG HTTP CODE : " + String(responseCode));
-  //Serial.println("DEBUG HTTP STRING : " + responseString.substring(0, 100));
 
   // Free resources
   http.end();
-
 }
 
 void print_wakeup_reason() {
@@ -51,19 +58,21 @@ void print_wakeup_reason() {
 }
 
 int tryRefresh(const String& name, std::function<bool()> updateFunc) {
-  for (int attempt = 1; attempt <= maxRetries; attempt++) {
+  for (int attempt = 1; attempt <= apiRetries; attempt++) {
     if (updateFunc()) { // On exécute la fonction passée en paramètre
       Serial.printf("> %s : Succès (Essai %d)\n", name.c_str(), attempt);
       return true;
     }
-    Serial.printf("> %s : Échec tentative %d/%d\n", name.c_str(), attempt, maxRetries);
-    delay(retryPause);
+    Serial.printf("> %s : Échec tentative %d/%d\n", name.c_str(), attempt, apiRetries);
+    if (attempt < apiRetries) delay(retryPause);   // pas de pause après le dernier essai
   }
   return false;
 }
 
 
 time_t convertToEpoch(const char* dateStr) {
+  if (dateStr == nullptr) return 0;   // champ absent : évite de planter dans sscanf
+
   struct tm tm;
   memset(&tm, 0, sizeof(tm));
 

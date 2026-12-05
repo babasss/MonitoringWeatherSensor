@@ -102,8 +102,9 @@ void battery_measure() {
 
   float v = readBatteryVoltage();
 
-  // Lissage entre réveils, sauf changement brutal (USB branché, batterie remplacée)
-  if (rtc_battVolt < 1.0f || fabsf(v - rtc_battVolt) > 0.20f) {
+  // Lissage entre réveils, sauf changement brutal (USB branché, batterie remplacée).
+  // "!(x > 1.0f)" couvre aussi un NaN laissé dans la mémoire RTC (par exemple après un OTA).
+  if (!(rtc_battVolt > 1.0f) || fabsf(v - rtc_battVolt) > 0.20f) {
     rtc_battVolt = v;
   } else {
     rtc_battVolt = 0.6f * rtc_battVolt + 0.4f * v;

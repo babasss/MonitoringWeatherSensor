@@ -2,11 +2,12 @@
 #include <Arduino.h>
 #include <Preferences.h>
 
-#define FW_VERSION "1.0.7"   // à incrémenter à chaque nouveau firmware compilé
+#define FW_VERSION "1.0.9"   // à incrémenter à chaque nouveau firmware compilé
 
 /*
 1.0.5 OTA things
 1.0.6 Modification battery measuer
+1.0.9 Nominis : contrôle de la date renvoyée par le serveur + Logs série activables par réglage (debug)
 */
 
 // Valeurs par défaut (fichier optionnel : s'il manque, tout est vide)
@@ -52,6 +53,9 @@
 #ifndef DEFAULT_CAL_BIRTHDAY
 #define DEFAULT_CAL_BIRTHDAY ""
 #endif
+#ifndef DEFAULT_DEBUG
+#define DEFAULT_DEBUG "0"               // 1 = logs série activés par défaut (build de développement)
+#endif
 
 struct SettingField {
   const char* key;     // 15 caractères max (limite NVS)
@@ -87,6 +91,7 @@ static const SettingField SETTING_FIELDS[] = {
   {"host",            "Nom d'hôte (mDNS)",                                false, "meteo"},
   {"admin",           "Mot de passe admin (identifiant : admin)",         true,  "admin"},
   {"sleep",           "Intervalle de mise à jour (minutes)",              false, "30"},
+  {"debug",           "Logs série (1 = activés, 0 = désactivés)",         false, DEFAULT_DEBUG},
 };
 
 class Settings {
